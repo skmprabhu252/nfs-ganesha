@@ -1865,7 +1865,7 @@ static int export_commit_common(void *node, void *link_mem, void *self_struct,
 
 	if (commit_type != initial_export) {
 		/* add_export or update_export with new export_id. */
-		int rc = init_export_root(export);
+		int rc = init_export_root(export, node, err_type);
 
 		if (rc) {
 			switch (rc) {
@@ -3458,7 +3458,7 @@ static bool init_export_cb(struct gsh_export *exp, void *state)
 {
 	struct glist_head *errlist = state;
 
-	if (init_export_root(exp)) {
+	if (init_export_root(exp, NULL, NULL)) {
 		glist_del(&exp->exp_list);
 		glist_add(errlist, &exp->exp_list);
 	}
@@ -3565,16 +3565,97 @@ static void set_fs_max_rdwr_size(struct gsh_export *export, uint64_t maxread,
 }
 
 /**
+ * @brief Check if root object is already associated with other exports
+ *        having a different path and warn if so.
+ *
+ * Must be called with export->exp_lock and obj->state_hdl->jct_lock held.
+ *
+ * @param[in]     export    The export being initialized
+ * @param[in]     obj       The resolved root FSAL object handle
+ * @param[in]     curr_path Full path of the current export
+ * @param[in]     node      Config parser node (NULL during startup)
+ * @param[in,out] err_type  Config error accumulator (NULL during startup)
+ */
+static void check_shared_export_root(struct gsh_export *export,
+				     struct fsal_obj_handle *obj,
+				     const char *curr_path,
+				     void *node,
+				     struct config_error_type *err_type)
+{
+	struct glist_head *glist;
+	struct gsh_export *other_exp;
+
+	if (obj->state_hdl == NULL ||
+	    glist_empty(&obj->state_hdl->dir.export_roots))
+		return;
+
+	glist_for_each(glist, &obj->state_hdl->dir.export_roots) {
+		struct gsh_refstr *ref_other_path = NULL;
+
+		other_exp = glist_entry(glist, struct gsh_export,
+					exp_root_list);
+		if (other_exp == export)
+			continue;
+
+		rcu_read_lock();
+		if (other_exp->fullpath != NULL) {
+			ref_other_path = gsh_refstr_get(
+				rcu_dereference(other_exp->fullpath));
+		}
+		rcu_read_unlock();
+
+		if (ref_other_path == NULL)
+			continue;
+
+		if (strcmp(ref_other_path->gr_val, curr_path) != 0) {
+			LogWarn(COMPONENT_EXPORT,
+				"Export %u (path: '%s') shares root FSAL "
+				"object (fileid: %" PRIu64 ", FSAL: %s) with "
+				"Export %u (path: '%s'). If these are intended "
+				"to be independent filesystems or volumes, "
+				"verify path resolution.",
+				export->export_id,
+				curr_path,
+				obj->fileid,
+				obj->fsal->name,
+				other_exp->export_id,
+				ref_other_path->gr_val);
+
+			if (err_type != NULL) {
+				config_proc_error(
+					node, err_type,
+					"Export %u (path: '%s') shares root "
+					"FSAL object (fileid: %" PRIu64 ", "
+					"FSAL: %s) with Export %u (path: '%s'). "
+					"If these are intended to be "
+					"independent filesystems or volumes, "
+					"verify path resolution.",
+					export->export_id,
+					curr_path,
+					obj->fileid,
+					obj->fsal->name,
+					other_exp->export_id,
+					ref_other_path->gr_val);
+			}
+		}
+		gsh_refstr_put(ref_other_path);
+	}
+}
+
+/**
  * @brief Initialize the root object for an export.
  *
  * Assumes being called with the export_by_id.lock held.
  *
- * @param exp [IN] the export
+ * @param[in]     export   The export to initialize root object for
+ * @param[in]     node     Config parser node (NULL during startup)
+ * @param[in,out] err_type Config error accumulator (NULL during startup)
  *
- * @return 0 if successful otherwise err.
+ * @return 0 if successful, otherwise error code (e.g. EINVAL, EFAULT).
  */
 
-int init_export_root(struct gsh_export *export)
+int init_export_root(struct gsh_export *export, void *node,
+		     struct config_error_type *err_type)
 {
 	fsal_status_t fsal_status;
 	struct fsal_obj_handle *obj;
@@ -3660,6 +3741,12 @@ int init_export_root(struct gsh_export *export)
 
 	PTHREAD_RWLOCK_wrlock(&export->exp_lock);
 	PTHREAD_RWLOCK_wrlock(&obj->state_hdl->jct_lock);
+
+	/* Check if this root object is already associated with other
+	 * exports with a different path.
+	 */
+	check_shared_export_root(export, obj, CTX_FULLPATH(op_ctx), node,
+				 err_type);
 
 	/* Get a reference on the object */
 	obj->obj_ops->get_ref(obj);

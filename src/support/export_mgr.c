@@ -1338,13 +1338,36 @@ static bool gsh_export_addexport(DBusMessageIter *args, DBusMessage *reply,
 	if (status) {
 		if (exp_cnt > 0) {
 			char message[32];
+			char *msg_buf = NULL;
 			const char *msg_ptr = message;
 
-			(void)snprintf(message, sizeof(message),
-				       "%d exports added", exp_cnt);
+			/* If non-fatal warnings were recorded during export
+			 * processing, include them in the success reply.
+			 */
+			if (conf_errs.buf != NULL &&
+			    conf_errs.buf[0] != '\0') {
+				size_t len = strlen(conf_errs.buf) + 64;
+
+				msg_buf = gsh_calloc(1, len, MEM_COMP_CONFIG);
+				if (msg_buf != NULL) {
+					(void)snprintf(
+						msg_buf, len,
+						"%d exports added with warnings:\n%s",
+						exp_cnt, conf_errs.buf);
+					msg_ptr = msg_buf;
+				}
+			}
+
+			if (msg_buf == NULL) {
+				(void)snprintf(message, sizeof(message),
+					       "%d exports added", exp_cnt);
+			}
+
 			dbus_message_iter_init_append(reply, &iter);
 			dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING,
 						       &msg_ptr);
+			if (msg_buf != NULL)
+				gsh_free(msg_buf, MEM_COMP_CONFIG);
 		} else if (err_type.exists) {
 			LogWarn(COMPONENT_EXPORT,
 				"Selected entries in %s already active!!!",
@@ -1857,13 +1880,36 @@ static bool gsh_export_update_export(DBusMessageIter *args, DBusMessage *reply,
 	if (status) {
 		if (exp_cnt > 0) {
 			char message[32];
+			char *msg_buf = NULL;
 			const char *msg_ptr = message;
 
-			(void)snprintf(message, sizeof(message),
-				       "%d exports updated", exp_cnt);
+			/* If non-fatal warnings were recorded during export
+			 * processing, include them in the success reply.
+			 */
+			if (conf_errs.buf != NULL &&
+			    conf_errs.buf[0] != '\0') {
+				size_t len = strlen(conf_errs.buf) + 64;
+
+				msg_buf = gsh_calloc(1, len, MEM_COMP_CONFIG);
+				if (msg_buf != NULL) {
+					(void)snprintf(
+						msg_buf, len,
+						"%d exports updated with warnings:\n%s",
+						exp_cnt, conf_errs.buf);
+					msg_ptr = msg_buf;
+				}
+			}
+
+			if (msg_buf == NULL) {
+				(void)snprintf(message, sizeof(message),
+					       "%d exports updated", exp_cnt);
+			}
+
 			dbus_message_iter_init_append(reply, &iter);
 			dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING,
 						       &msg_ptr);
+			if (msg_buf != NULL)
+				gsh_free(msg_buf, MEM_COMP_CONFIG);
 		} else if (err_type.exists) {
 			LogWarn(COMPONENT_EXPORT,
 				"Selected entries in %s already active!!!",
